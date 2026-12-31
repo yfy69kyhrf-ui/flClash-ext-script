@@ -1,0 +1,503 @@
+// ============================================================
+// 🔧 FIClash 动态配置脚本
+// 说明：Clash / FIClash 在加载配置时调用 main(config)，返回修改后的配置
+//
+// ✅ 功能：
+// 1. 根据 proxies 或正则 match 自动创建/覆盖代理组
+// 2. 自动在 MATCH / FINAL 前插入新规则
+// 3. 自动去重规则
+// 4. 校验规则引用的策略组是否存在
+// 5. 支持为指定代理组追加 DIRECT 直连选项
+// ============================================================
+
+
+// ======= 用户配置区 =======
+
+// 代理组定义
+const PROXY_GROUPS = [
+  {
+    name: "🧠 Jetbrains",
+    type: "select",
+    match: /(圣荷西|San Jose|新泽西|New Jersey|洛杉矶|Los Angeles|硅谷|Silicon Valley)/i,
+  },
+  {
+    name: "🤖 Monica",
+    type: "select",
+    match: /(圣荷西|San Jose|新泽西|New Jersey|洛杉矶|Los Angeles|硅谷|Silicon Valley)/i,
+  },
+  {
+    name: "👻 Kiro",
+    type: "select",
+    match: /(圣荷西|San Jose|新泽西|New Jersey|洛杉矶|Los Angeles|硅谷|Silicon Valley|台湾|柏林|香港|英国|土耳其|韩国)/i,
+    includeDirect: true,
+  },
+  {
+    name: "🎬 FC2",
+    type: "select",
+    match: /(柏林|洛杉矶|台湾|Taiwan|台北|Taipei|\bTW\b)/i,
+  },
+  {
+    name: "🧲 Torrent",
+    type: "select",
+    match: /(香港|Hong Kong|\bHK\b|台湾|Taiwan|台北|Taipei|\bTW\b)/i,
+  },
+  {
+    // 谷歌分流：优先匹配美西/日本/新加坡/台湾/香港等常用地区
+    name: "🔍 Google",
+    type: "select",
+    match: /(圣荷西|San Jose|新泽西|New Jersey|洛杉矶|Los Angeles|硅谷|Silicon Valley|日本|Japan|东京|Tokyo|大阪|Osaka|新加坡|Singapore|台湾|Taiwan|台北|Taipei|\bTW\b|香港|Hong Kong|\bHK\b)/i,
+    includeDirect: true,
+  },
+  {
+    // 开发类域名（GitHub / 扩展市场等），未写 match/proxies 时默认包含全部节点
+    name: "💻 Dev",
+    type: "select",
+    includeDirect: true,
+  },
+];
+
+// 新增规则（按策略组归类，支持简写；完整规则写法也兼容）
+//
+// 简写语法（写在对应策略组下面，不用再写策略组名）：
+//   域名              → DOMAIN-SUFFIX,域名,<组>     例: "google.com"
+//   *.域名            → DOMAIN-SUFFIX,域名,<组>     例: "*.google.com"
+//   =域名             → DOMAIN,域名,<组>（精确匹配）例: "=github.com"
+//   kw:关键词         → DOMAIN-KEYWORD,关键词,<组> 例: "kw:jav"
+//   domain:域名 / suffix:域名 → 显式指定 DOMAIN / DOMAIN-SUFFIX
+//   ip-cidr:网段      → IP-CIDR,网段,<组>,no-resolve 例: "ip-cidr:1.2.3.0/24"
+//   ip6-cidr:网段     → IP-CIDR6,网段,<组>,no-resolve
+//   geoip:代码        → GEOIP,代码,<组>            例: "geoip:cn"
+//   一条字符串里用空格分隔可写多个，例: "google.com googleapis.com"
+//   想临时指定到别的组，可在末尾加 @组名（需含 emoji 完整组名），例: "kw:foo@🔍 Google"
+//   完整规则 "DOMAIN-SUFFIX,a.com,Group" 也原样支持
+const RULE_GROUPS = {
+  "🧠 Jetbrains": [
+    "kw:agentclientprotocol",
+    "kw:jetbrains",
+    "kw:intellij",
+  ],
+
+  "🤖 Monica": [
+    "kw:monica",
+  ],
+
+  "🎬 FC2": [
+    "kw:fc2",
+    "kw:jav",
+  ],
+
+  "🧲 Torrent": [
+    "kw:nyaa",
+    "kw:btsow",
+  ],
+
+  "👻 Kiro": [
+    // Kiro Core URLs（*.kiro.dev）
+    "kiro.dev",
+
+    // Legacy Kiro service endpoints
+    "=q.us-east-1.amazonaws.com",
+    "=q.eu-central-1.amazonaws.com",
+
+    // Social sign-in
+    "=cognito-identity.us-east-1.amazonaws.com",
+
+    // AWS IAM Identity Center
+    "signin.aws",
+    "awsapps.com",
+
+    // OIDC token exchange - common AWS regions
+    ...[
+      "us-east-1", "us-east-2", "us-west-1", "us-west-2",
+      "eu-central-1", "eu-west-1", "eu-west-2", "eu-west-3", "eu-north-1",
+      "ap-east-1", "ap-south-1", "ap-southeast-1", "ap-southeast-2",
+      "ap-northeast-1", "ap-northeast-2",
+      "ca-central-1", "sa-east-1",
+    ].map(r => `=oidc.${r}.amazonaws.com`),
+
+    // codewhisperer
+    "=codewhisperer.us-east-1.amazonaws.com",
+
+    // External identity providers
+    "=login.microsoftonline.com",
+    "okta.com", // 组织域名通常是 xxx.okta.com
+
+    // AWS GovCloud
+    "=q-fips.us-gov-east-1.amazonaws.com",
+    "=q-fips.us-gov-west-1.amazonaws.com",
+
+    // Subscription management
+    "=billing.stripe.com",
+    "=checkout.stripe.com",
+
+  ],
+
+  "💻 Dev": [
+    // GitHub（原在 Kiro 组，迁到 Dev）
+    "github.com",
+    "raw.githubusercontent.com",
+
+    // 扩展 / 插件市场
+    "open-vsx.org",
+    "openvsx.eclipsecontent.org",
+    "marketplace.visualstudio.com",
+    "*.vsassets.io",
+    "marketplace.eclipse.org",
+  ],
+
+  "🔍 Google": [
+    // 主域
+    "google.com google.com.hk google.co.jp google.com.tw google.com.sg",
+    "google.co.uk google.de google.fr google.ca google.com.au",
+    "google.co.in google.co.kr google.ru google.it google.es",
+    "google.nl google.com.br google.com.mx",
+
+    // 静态资源 / API / CDN
+    "googleapis.com gstatic.com googleusercontent.com ggpht.com",
+    "gvt1.com gvt2.com gvt3.com googletagmanager.com googletagservices.com",
+    "googlesyndication.com googleadservices.com google-analytics.com",
+    "doubleclick.net withgoogle.com gstatic.cn recaptcha.net googlezip.net",
+
+    // Gmail
+    "gmail.com googlemail.com",
+
+    // Android / 生态
+    "android.com blogger.com blogspot.com chrome.com chromium.org",
+    "firebaseio.com firebaseapp.com google.dev goo.gl g.co",
+    "appspot.com cloudfunctions.net run.app web.app googleweblight.com",
+
+    // YouTube
+    "youtube.com youtu.be youtube-nocookie.com ytimg.com googlevideo.com",
+    "youtubei.googleapis.com",
+
+    // Google Play / 云服务
+    "play.google.com cloud.google.com storage.googleapis.com",
+    "dl.google.com update.googleapis.com",
+
+    // Google Antigravity（很多资源不在 google.com 下）
+    // 官方网络白名单：https://antigravity.google/docs/business/networking/
+    "google",            // *.google：antigravity.google / auth.cloud.google / gemini.google 等（Google 自有 TLD）
+    "goog",              // *.goog：o.pki.goog 等（Google 自有 TLD）
+    "antigravity.google.com",
+    "pkg.dev",           // us-central1-apt.pkg.dev（Antigravity APT 源）
+    // 注：*.run.app（antigravity-*-auto-updater-*.us-central1.run.app）、
+    //     storage.googleapis.com、*.googleapis.com 已在上方覆盖
+
+    // 兜底：任何含 google 的域名
+    "kw:google",
+  ],
+};
+
+// 把 RULE_GROUPS 展开成 Clash 规则字符串列表
+const NEW_RULES = Object.entries(RULE_GROUPS).flatMap(([group, entries]) =>
+  expandRuleGroup(entries, group)
+);
+
+
+// ======= 工具函数 =======
+
+// 展开某个策略组下的简写规则
+function expandRuleGroup(entries, group) {
+  const list = Array.isArray(entries) ? entries : [entries].filter(Boolean);
+  const out = [];
+
+  for (const item of list) {
+    const text = String(item ?? "").trim();
+    if (!text) continue;
+
+    // 含逗号时按一条规则处理（完整规则或 "TYPE,值"），否则按空白拆成多条简写
+    const tokens = text.includes(",") ? [text] : text.split(/\s+/);
+    for (const token of tokens) {
+      out.push(...expandRuleEntry(token, group));
+    }
+  }
+
+  return out;
+}
+
+// 展开单条简写规则
+function expandRuleEntry(entry, defaultGroup) {
+  const raw = String(entry).trim();
+  if (!raw) return [];
+
+  // 已经是带逗号的规则写法
+  if (raw.includes(",")) {
+    const parts = raw.split(",").map(s => s.trim()).filter(Boolean);
+    if (parts.length >= 3) return [raw];                       // 完整规则，原样使用
+    if (parts.length === 2) return [`${parts[0]},${parts[1]},${defaultGroup}`]; // 缺策略组，补上
+    return [];
+  }
+
+  // 支持 条目@其他组 覆盖目标策略组
+  let group = defaultGroup;
+  let body = raw;
+  const at = raw.lastIndexOf("@");
+  if (at > 0) {
+    group = raw.slice(at + 1).trim() || defaultGroup;
+    body = raw.slice(0, at).trim();
+  }
+  if (!body) return [];
+
+  // 前缀写法
+  const prefixed = body.match(/^(kw|key|keyword|suffix|domain-suffix|exact|domain|ip-cidr|cidr|ip6-cidr|geoip):(.+)$/i);
+  if (prefixed) {
+    const kind = prefixed[1].toLowerCase();
+    const value = prefixed[2].trim();
+    switch (kind) {
+      case "kw":
+      case "key":
+      case "keyword":
+        return [`DOMAIN-KEYWORD,${value},${group}`];
+      case "suffix":
+      case "domain-suffix":
+        return [`DOMAIN-SUFFIX,${value.replace(/^\*\./, "")},${group}`];
+      case "domain":
+      case "exact":
+        return [`DOMAIN,${value},${group}`];
+      case "ip-cidr":
+      case "cidr":
+        return [`IP-CIDR,${value},${group},no-resolve`];
+      case "ip6-cidr":
+        return [`IP-CIDR6,${value},${group},no-resolve`];
+      case "geoip":
+        return [`GEOIP,${value.toUpperCase()},${group}`];
+    }
+  }
+
+  // =域名 → 精确匹配
+  if (body.startsWith("=")) {
+    return [`DOMAIN,${body.slice(1).trim()},${group}`];
+  }
+
+  // *.域名 → 后缀匹配
+  if (body.startsWith("*.")) {
+    return [`DOMAIN-SUFFIX,${body.slice(2).trim()},${group}`];
+  }
+
+  // 默认：当作域名后缀
+  return [`DOMAIN-SUFFIX,${body},${group}`];
+}
+
+// 规则标准化：忽略大小写、首尾空格、逗号两侧空格
+function normalizeRule(rule) {
+  return String(rule)
+    .trim()
+    .toUpperCase()
+    .split(",")
+    .map(s => s.trim())
+    .join(",");
+}
+
+// 构造安全正则，去掉 g 标记，避免 test() 状态污染
+function safeRegExp(reg) {
+  if (!(reg instanceof RegExp)) return null;
+  const flags = reg.flags.replace(/g/g, "");
+  return new RegExp(reg.source, flags);
+}
+
+// 收集所有代理名
+function collectProxyNames(config) {
+  return (config.proxies || [])
+    .map(p => p?.name)
+    .filter(Boolean);
+}
+
+// 解析代理组实际节点
+function resolveGroupProxies(groupDef, allProxyNames) {
+  let proxies = [];
+
+  // 手动指定节点
+  if (Array.isArray(groupDef.proxies)) {
+    const specialProxies = ["DIRECT", "REJECT", "PASS"];
+
+    const missing = groupDef.proxies.filter(name => {
+      return !allProxyNames.includes(name) && !specialProxies.includes(name);
+    });
+
+    if (missing.length > 0) {
+      console.log(`⚠️ 代理组 [${groupDef.name}] 以下节点不存在：${missing.join(" | ")}`);
+    }
+
+    proxies = groupDef.proxies.filter(name => {
+      return allProxyNames.includes(name) || specialProxies.includes(name);
+    });
+  }
+
+  // 正则匹配节点
+  else if (groupDef.match instanceof RegExp) {
+    const reg = safeRegExp(groupDef.match);
+    if (reg) {
+      proxies = allProxyNames.filter(name => reg.test(name));
+    }
+  }
+
+  // 既没写 proxies 也没写 match：默认使用全部节点
+  else {
+    proxies = allProxyNames.slice();
+  }
+
+  // 增加 DIRECT 选项
+  if (groupDef.includeDirect === true) {
+    proxies.push("DIRECT");
+  }
+
+  // 去重
+  return [...new Set(proxies)];
+}
+
+// 构建代理组对象
+function buildGroup(groupDef, proxies) {
+  const type = groupDef.type || "select";
+
+  const group = {
+    name: groupDef.name,
+    type,
+    proxies,
+  };
+
+  if (type === "url-test" || type === "fallback" || type === "load-balance") {
+    group.url = groupDef.url || "http://www.gstatic.com/generate_204";
+    group.interval = groupDef.interval || 300;
+  }
+
+  return group;
+}
+
+// 新增或覆盖代理组
+function upsertProxyGroup(groups, newGroup) {
+  const idx = groups.findIndex(g => g?.name === newGroup.name);
+
+  if (idx === -1) {
+    groups.push(newGroup);
+    console.log(`✅ 新增代理组：${newGroup.name}（${newGroup.proxies.length} 节点）`);
+    return "created";
+  }
+
+  groups[idx] = {
+    ...groups[idx],
+    type: newGroup.type,
+    proxies: newGroup.proxies,
+    ...(newGroup.url ? { url: newGroup.url } : {}),
+    ...(newGroup.interval ? { interval: newGroup.interval } : {}),
+  };
+
+  console.log(`♻️ 覆盖代理组：${newGroup.name}（${newGroup.proxies.length} 节点）`);
+  return "updated";
+}
+
+// 查找规则插入点：第一个 MATCH / FINAL 前
+function findRuleInsertIndex(rules) {
+  for (let i = 0; i < rules.length; i++) {
+    const r = normalizeRule(rules[i]);
+    if (
+      r === "MATCH" ||
+      r === "FINAL" ||
+      r.startsWith("MATCH,") ||
+      r.startsWith("FINAL,")
+    ) {
+      return i;
+    }
+  }
+  return rules.length;
+}
+
+// 提取规则目标策略组（最后一个字段）
+function extractRuleTarget(rule) {
+  const parts = String(rule)
+    .split(",")
+    .map(s => s.trim())
+    .filter(Boolean);
+
+  return parts.length >= 3 ? parts[parts.length - 1] : null;
+}
+
+// 判断是否为内置策略
+function isBuiltinPolicy(policy) {
+  return ["DIRECT", "REJECT", "PASS"].includes(String(policy).toUpperCase());
+}
+
+// 插入规则（带去重、组存在性校验）
+function insertRules(rules, newRules, existingGroupNames) {
+  let insertIndex = findRuleInsertIndex(rules);
+  const normalizedRuleSet = new Set(rules.map(normalizeRule));
+
+  let addedCount = 0;
+  let skippedCount = 0;
+
+  for (const rule of newRules) {
+    const target = extractRuleTarget(rule);
+
+    // 若目标策略组不存在，则跳过
+    if (target && !existingGroupNames.has(target) && !isBuiltinPolicy(target)) {
+      console.log(`⚠️ 跳过规则：${rule}（目标策略组不存在：${target}）`);
+      skippedCount++;
+      continue;
+    }
+
+    const normalized = normalizeRule(rule);
+    if (normalizedRuleSet.has(normalized)) {
+      skippedCount++;
+      continue;
+    }
+
+    rules.splice(insertIndex, 0, rule);
+    normalizedRuleSet.add(normalized);
+    insertIndex++;
+    addedCount++;
+  }
+
+  return { addedCount, skippedCount };
+}
+
+
+// ======= 核心逻辑 =======
+
+const main = (config) => {
+  console.log("🚀 FIClash 脚本开始执行");
+
+  // 确保关键字段存在
+  config.proxies ??= [];
+  config["proxy-groups"] ??= [];
+  config.rules ??= [];
+
+  const groups = config["proxy-groups"];
+  const rules = config.rules;
+  const allProxyNames = collectProxyNames(config);
+
+  console.log(`📦 当前节点总数：${allProxyNames.length}`);
+
+  let createdCount = 0;
+  let updatedCount = 0;
+
+  // === 处理代理组 ===
+  for (const groupDef of PROXY_GROUPS) {
+    const proxies = resolveGroupProxies(groupDef, allProxyNames);
+
+    if (proxies.length === 0) {
+      console.log(`⚠️ 代理组 [${groupDef.name}] 未匹配到任何节点`);
+      continue;
+    }
+
+    const newGroup = buildGroup(groupDef, proxies);
+    const result = upsertProxyGroup(groups, newGroup);
+
+    if (result === "created") createdCount++;
+    if (result === "updated") updatedCount++;
+  }
+
+  // 当前有效策略组名
+  const existingGroupNames = new Set(
+    groups
+      .map(g => g?.name)
+      .filter(Boolean)
+  );
+
+  // === 处理规则 ===
+  const { addedCount, skippedCount } = insertRules(rules, NEW_RULES, existingGroupNames);
+
+  console.log(`📊 代理组新增：${createdCount}，覆盖：${updatedCount}`);
+  console.log(`📊 规则新增：${addedCount}，跳过：${skippedCount}`);
+
+  console.log("🎉 FIClash 配置更新完成");
+  return config;
+};
