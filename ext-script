@@ -13,12 +13,18 @@
 
 // ======= 用户配置区 =======
 
+// 需要从现有配置中移除的旧代理组（历史遗留/已废弃）
+const REMOVED_GROUPS = [
+  "👻 Kiro",
+  "🎬 FC2",
+];
+
 // 代理组定义
 const PROXY_GROUPS = [
   {
+    // 未写 match/proxies 时默认包含全部节点，所有节点均可选
     name: "🧠 Jetbrains",
     type: "select",
-    match: /(圣荷西|San Jose|新泽西|New Jersey|洛杉矶|Los Angeles|硅谷|Silicon Valley)/i,
   },
   {
     name: "🤖 Monica",
@@ -26,15 +32,9 @@ const PROXY_GROUPS = [
     match: /(圣荷西|San Jose|新泽西|New Jersey|洛杉矶|Los Angeles|硅谷|Silicon Valley)/i,
   },
   {
-    name: "👻 Kiro",
+    // 未写 match/proxies 时默认包含全部节点，所有节点均可选
+    name: "🎬 Jav",
     type: "select",
-    match: /(圣荷西|San Jose|新泽西|New Jersey|洛杉矶|Los Angeles|硅谷|Silicon Valley|台湾|柏林|香港|英国|土耳其|韩国)/i,
-    includeDirect: true,
-  },
-  {
-    name: "🎬 FC2",
-    type: "select",
-    match: /(柏林|洛杉矶|台湾|Taiwan|台北|Taipei|\bTW\b)/i,
   },
   {
     name: "🧲 Torrent",
@@ -81,7 +81,7 @@ const RULE_GROUPS = {
     "kw:monica",
   ],
 
-  "🎬 FC2": [
+  "🎬 Jav": [
     "kw:fc2",
     "kw:jav",
   ],
@@ -91,49 +91,8 @@ const RULE_GROUPS = {
     "kw:btsow",
   ],
 
-  "👻 Kiro": [
-    // Kiro Core URLs（*.kiro.dev）
-    "kiro.dev",
-
-    // Legacy Kiro service endpoints
-    "=q.us-east-1.amazonaws.com",
-    "=q.eu-central-1.amazonaws.com",
-
-    // Social sign-in
-    "=cognito-identity.us-east-1.amazonaws.com",
-
-    // AWS IAM Identity Center
-    "signin.aws",
-    "awsapps.com",
-
-    // OIDC token exchange - common AWS regions
-    ...[
-      "us-east-1", "us-east-2", "us-west-1", "us-west-2",
-      "eu-central-1", "eu-west-1", "eu-west-2", "eu-west-3", "eu-north-1",
-      "ap-east-1", "ap-south-1", "ap-southeast-1", "ap-southeast-2",
-      "ap-northeast-1", "ap-northeast-2",
-      "ca-central-1", "sa-east-1",
-    ].map(r => `=oidc.${r}.amazonaws.com`),
-
-    // codewhisperer
-    "=codewhisperer.us-east-1.amazonaws.com",
-
-    // External identity providers
-    "=login.microsoftonline.com",
-    "okta.com", // 组织域名通常是 xxx.okta.com
-
-    // AWS GovCloud
-    "=q-fips.us-gov-east-1.amazonaws.com",
-    "=q-fips.us-gov-west-1.amazonaws.com",
-
-    // Subscription management
-    "=billing.stripe.com",
-    "=checkout.stripe.com",
-
-  ],
-
   "💻 Dev": [
-    // GitHub（原在 Kiro 组，迁到 Dev）
+    // GitHub
     "github.com",
     "raw.githubusercontent.com",
 
@@ -463,6 +422,26 @@ const main = (config) => {
   const groups = config["proxy-groups"];
   const rules = config.rules;
   const allProxyNames = collectProxyNames(config);
+
+  // === 清理已废弃的代理组及其规则 ===
+  if (REMOVED_GROUPS.length > 0) {
+    const removedSet = new Set(REMOVED_GROUPS);
+
+    for (let i = groups.length - 1; i >= 0; i--) {
+      if (removedSet.has(groups[i]?.name)) {
+        console.log(`🗑️ 删除代理组：${groups[i].name}`);
+        groups.splice(i, 1);
+      }
+    }
+
+    for (let i = rules.length - 1; i >= 0; i--) {
+      const target = extractRuleTarget(rules[i]);
+      if (target && removedSet.has(target)) {
+        console.log(`🗑️ 删除规则：${rules[i]}`);
+        rules.splice(i, 1);
+      }
+    }
+  }
 
   console.log(`📦 当前节点总数：${allProxyNames.length}`);
 
